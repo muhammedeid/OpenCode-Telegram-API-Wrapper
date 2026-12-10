@@ -1,0 +1,8 @@
+.venv/
+.env
+*.session
+*.session-journal
+downloads/
+__pycache__/
+*.pyc
+start.bat

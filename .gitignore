@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+*.key
+*.pem
+.venv/
+__pycache__/
+*.pyc
+downloads/
