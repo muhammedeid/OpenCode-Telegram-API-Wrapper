@@ -23,6 +23,7 @@ from wrapper.commands import (
 from wrapper.config import parse_bots_config
 from wrapper.context import extract_project_context, extract_project_path, is_new_conversation
 from wrapper.formatting import (
+    _fix_visual_rtl_line,
     _looks_in_progress,
     bot_messages_signature,
     compute_stream_delta,
@@ -450,7 +451,7 @@ def test_extract_pdf_text_and_format_bot_messages(tmp_path: Path):
 
     extracted = extract_pdf_text(pdf_path)
     assert "Hello PDF Report" in extracted
-    assert "--- Page 1 ---" in extracted
+    assert "#### Page 1" in extracted
 
     class FakeDownloadClient:
         async def download_media(self, message, file=None):
@@ -461,5 +462,15 @@ def test_extract_pdf_text_and_format_bot_messages(tmp_path: Path):
     )
     formatted = asyncio.run(format_bot_messages(FakeDownloadClient(), [msg]))
     assert "Review complete." in formatted
-    assert "**PDF:** `report.pdf`" in formatted
+    assert "### 📎 PDF: `report.pdf`" in formatted
     assert "Hello PDF Report" in formatted
+
+
+def test_fix_visual_rtl_line_preserves_arabic_and_ltr():
+    # Visual-order line containing Arabic, ligature 'ﻻ', digits '٢٤', brackets, and Latin 'ﬂ' ligature
+    raw = "(n8n work\ufb02ow) \ufefb \ufe94\ufecc\ufea0\ufe8d\ufeae\ufee3 \ufe93\ufea9\ufe8d\ufecb\ufe87 \u0662\u0664"
+    fixed = _fix_visual_rtl_line(raw)
+    assert "إعادة مراجعة" in fixed
+    assert "لا" in fixed
+    assert "٢٤" in fixed
+    assert "(n8n workflow)" in fixed

@@ -1,6 +1,9 @@
 """Formatting, delta computation, attachment download, and SSE helpers."""
 
 import json
+import os
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +13,26 @@ from wrapper.config import (
     MAX_PDF_EXTRACT_CHARS,
     MAX_PDF_PAGES,
     TEXT_EXTENSIONS,
+)
+
+_ARABIC_PRES_RE = re.compile(r"[\uFB50-\uFDFF\uFE70-\uFEFF]")
+_ARABIC_ANY_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+_LTR_RUN_RE = re.compile(
+    r"[A-Za-z0-9_./:@\\+-]+(?: [A-Za-z0-9_./:@\\+-]+)*"
+)
+_RTL_BRACKET_MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
+_LATIN_LIGATURES = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "ft",
+        "\ufb06": "st",
+    }
 )
 
 
@@ -128,13 +151,34 @@ def compute_stream_delta(emitted_text: str, current_text: str) -> tuple[str, str
     return ("", emitted_text)
 
 
+def _fix_visual_rtl_line(line: str) -> str:
+    """Convert a visual-order RTL PDF line into clean logical Arabic + LTR text."""
+    raw = line.strip()
+    if not raw:
+        return ""
+    raw = raw.translate(_LATIN_LIGATURES)
+    raw = re.sub(r"[ \t]{4,}", "  |  ", raw)
+    raw = re.sub(r"[ \t]{2,3}", " ", raw)
+    if not _ARABIC_ANY_RE.search(raw):
+        return unicodedata.normalize("NFKC", raw)
+
+    # Reverse first while presentation ligatures (e.g. U+FEFB 'ﻻ') remain single codepoints
+    rev = raw[::-1].translate(_RTL_BRACKET_MIRROR)
+    norm = unicodedata.normalize("NFKC", rev)
+    norm = _LTR_RUN_RE.sub(lambda m: m.group(0)[::-1], norm)
+    norm = re.sub(r"[\u0660-\u0669]+", lambda m: m.group(0)[::-1], norm)
+    # Restore Arabic combining marks that shift before their base letter upon reversal
+    norm = re.sub(r"([\u064B-\u065F\u0670])([\u0621-\u064A])", r"\2\1", norm)
+    return norm.strip()
+
+
 def extract_pdf_text(
     path: Path,
     *,
     max_pages: int = MAX_PDF_PAGES,
     max_chars: int = MAX_PDF_EXTRACT_CHARS,
 ) -> str:
-    """Extract text from a PDF file using pypdf, returning '' on failure or empty PDFs."""
+    """Extract clean text from a PDF file using pypdf, fixing visual-RTL Arabic."""
     try:
         from pypdf import PdfReader
 
@@ -142,10 +186,25 @@ def extract_pdf_text(
         chunks: list[str] = []
         total_len = 0
         for idx, page in enumerate(reader.pages[:max_pages], start=1):
-            text = (page.extract_text() or "").strip()
-            if not text:
+            raw_text = (page.extract_text() or "").strip()
+            if not raw_text:
                 continue
-            section = f"--- Page {idx} ---\n{text}"
+
+            if _ARABIC_PRES_RE.search(raw_text):
+                layout_text = page.extract_text(extraction_mode="layout") or ""
+                lines = [
+                    fixed
+                    for line in layout_text.splitlines()
+                    if (fixed := _fix_visual_rtl_line(line))
+                ]
+                cleaned_text = "\n".join(lines).strip()
+            else:
+                cleaned_text = unicodedata.normalize("NFKC", raw_text)
+                cleaned_text = re.sub(r"\n{3,}", "\n\n", cleaned_text).strip()
+
+            if not cleaned_text:
+                continue
+            section = f"#### Page {idx}\n\n{cleaned_text}"
             chunks.append(section)
             total_len += len(section)
             if total_len >= max_chars:
@@ -161,6 +220,11 @@ def extract_pdf_text(
 
 async def format_bot_messages(client: Any, messages: list[Any]) -> str:
     """Format incoming bot text messages and download/inline any attached files."""
+    auto_extract_pdf = os.getenv("AUTO_EXTRACT_PDF", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+    }
     parts: list[str] = []
     for m in _incoming_messages(messages):
         text = (getattr(m, "text", None) or "").strip()
@@ -173,10 +237,11 @@ async def format_bot_messages(client: Any, messages: list[Any]) -> str:
             if saved:
                 path = Path(saved)
                 if path.suffix.lower() == ".pdf":
-                    pdf_text = extract_pdf_text(path)
+                    pdf_text = extract_pdf_text(path) if auto_extract_pdf else ""
                     if pdf_text:
                         parts.append(
-                            f"📎 **PDF:** `{path.name}` (saved to `{path}`)\n\n{pdf_text}"
+                            f"---\n### 📎 PDF: `{path.name}`\n"
+                            f"> Saved to: `{path}`\n\n{pdf_text}"
                         )
                     else:
                         parts.append(f"📎 **File:** `{path.name}` (saved to `{path}`)")
