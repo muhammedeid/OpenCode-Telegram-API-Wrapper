@@ -19,14 +19,17 @@ from wrapper.commands import (
     build_diff_prompt,
     build_file_prompt,
     create_project_zip,
+    handle_pdf_command,
     maybe_local_title_reply,
     parse_diff_command,
     parse_file_command,
     parse_last_command,
+    parse_pdf_command,
     parse_review_command,
 )
 from wrapper.config import (
     BASE_DIR,
+    DOWNLOADS_DIR,
     _load_telegram_config,
     load_bots_map,
     parse_bots_config,
@@ -74,6 +77,8 @@ __all__ = [
     "parse_last_command",
     "parse_file_command",
     "parse_diff_command",
+    "parse_pdf_command",
+    "handle_pdf_command",
     "build_file_prompt",
     "build_diff_prompt",
     "create_project_zip",
@@ -216,6 +221,17 @@ def _resolve_command(
     if parse_last_command(prompt):
         return (prompt, None, None, "", False, True)
 
+    is_pdf, pdf_args = parse_pdf_command(prompt)
+    if is_pdf:
+        return (
+            prompt,
+            handle_pdf_command(DOWNLOADS_DIR, pdf_args),
+            None,
+            "",
+            False,
+            False,
+        )
+
     is_review, review_notes = parse_review_command(prompt)
     if is_review:
         project_path = extract_project_path(messages)
@@ -232,7 +248,8 @@ def _resolve_command(
         review_caption = (
             f"Please review this project ({project_path.name}, {file_count} files) "
             "file by file: architecture, bugs, security issues, and maintainability. "
-            "Sensitive files (like .env) were automatically excluded."
+            "Sensitive files (like .env) were automatically excluded. "
+            "Format your reply using clean Markdown (headings, bullet points, and code blocks)."
         )
         if review_notes:
             review_caption += f"\n\nFocus / Notes: {review_notes}"

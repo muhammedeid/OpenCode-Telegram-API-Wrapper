@@ -172,9 +172,40 @@ def _fix_visual_rtl_line(line: str) -> str:
     return norm.strip()
 
 
+def _is_transient_ack(text: str) -> bool:
+    """Return True for short status/acknowledgment bubbles like 'working on it'."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 140:
+        return False
+    if _looks_in_progress(stripped):
+        return True
+    lowered = stripped.lower()
+    ack_phrases = (
+        "هرجعلك",
+        "رجعت شغال",
+        "سأعود",
+        "i'll be back",
+        "working on it",
+        "getting back to you",
+    )
+    return any(phrase in lowered for phrase in ack_phrases)
+
+
+def get_pdf_page_count(path: Path) -> int:
+    """Return total page count of a PDF file, or 0 on error."""
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(str(path)).pages)
+    except Exception:
+        return 0
+
+
 def extract_pdf_text(
     path: Path,
     *,
+    start_page: int = 1,
+    end_page: int | None = None,
     max_pages: int = MAX_PDF_PAGES,
     max_chars: int = MAX_PDF_EXTRACT_CHARS,
 ) -> str:
@@ -183,9 +214,18 @@ def extract_pdf_text(
         from pypdf import PdfReader
 
         reader = PdfReader(str(path))
+        total_pages = len(reader.pages)
+        start_idx = max(0, start_page - 1)
+        if start_idx >= total_pages:
+            return ""
+        if end_page is not None:
+            stop_idx = min(total_pages, max(start_idx + 1, end_page))
+        else:
+            stop_idx = min(total_pages, start_idx + max_pages)
+
         chunks: list[str] = []
         total_len = 0
-        for idx, page in enumerate(reader.pages[:max_pages], start=1):
+        for idx, page in enumerate(reader.pages[start_idx:stop_idx], start=start_idx + 1):
             raw_text = (page.extract_text() or "").strip()
             if not raw_text:
                 continue
@@ -220,31 +260,63 @@ def extract_pdf_text(
 
 async def format_bot_messages(client: Any, messages: list[Any]) -> str:
     """Format incoming bot text messages and download/inline any attached files."""
-    auto_extract_pdf = os.getenv("AUTO_EXTRACT_PDF", "true").strip().lower() not in {
-        "0",
-        "false",
-        "no",
+    auto_extract_pdf = os.getenv("AUTO_EXTRACT_PDF", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
     }
+    incoming = _incoming_messages(messages)
+    while (
+        len(incoming) >= 2
+        and getattr(incoming[0], "media", None) is None
+        and _is_transient_ack((getattr(incoming[0], "text", None) or "").strip())
+    ):
+        incoming.pop(0)
+
     parts: list[str] = []
-    for m in _incoming_messages(messages):
+    for m in incoming:
         text = (getattr(m, "text", None) or "").strip()
         if text:
             parts.append(text)
 
-        if getattr(m, "file", None) is not None or getattr(m, "document", None) is not None:
+        file_obj = getattr(m, "file", None)
+        if file_obj is not None or getattr(m, "document", None) is not None:
             DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
-            saved = await client.download_media(m, file=str(DOWNLOADS_DIR))
+            saved: str | None = None
+            orig_name = getattr(file_obj, "name", None) if file_obj is not None else None
+            orig_size = getattr(file_obj, "size", None) if file_obj is not None else None
+            if isinstance(orig_name, str) and orig_name.strip():
+                candidate = DOWNLOADS_DIR / Path(orig_name).name
+                if candidate.is_file() and (
+                    orig_size is None or candidate.stat().st_size == orig_size
+                ):
+                    saved = str(candidate)
+
+            if saved is None:
+                saved = await client.download_media(m, file=str(DOWNLOADS_DIR))
+
             if saved:
                 path = Path(saved)
                 if path.suffix.lower() == ".pdf":
-                    pdf_text = extract_pdf_text(path) if auto_extract_pdf else ""
-                    if pdf_text:
-                        parts.append(
-                            f"---\n### 📎 PDF: `{path.name}`\n"
-                            f"> Saved to: `{path}`\n\n{pdf_text}"
-                        )
-                    else:
-                        parts.append(f"📎 **File:** `{path.name}` (saved to `{path}`)")
+                    if auto_extract_pdf:
+                        pdf_text = extract_pdf_text(path)
+                        if pdf_text:
+                            parts.append(
+                                f"---\n### 📎 PDF: `{path.name}`\n"
+                                f"> Saved to: `{path}`\n\n{pdf_text}"
+                            )
+                            continue
+                    pages = get_pdf_page_count(path)
+                    page_label = (
+                        f" ({pages} page{'s' if pages != 1 else ''})"
+                        if pages > 0
+                        else ""
+                    )
+                    file_uri = path.resolve().as_uri()
+                    parts.append(
+                        f"---\n📎 **PDF Attachment{page_label}:** [{path.name}]({file_uri})\n"
+                        f"> Open the link above to view the formatted PDF, or type `!pdf` (e.g. `!pdf 1-2`) to read extracted text in chat."
+                    )
                     continue
 
                 data = path.read_bytes()

@@ -14,10 +14,12 @@ from wrapper.commands import (
     build_diff_prompt,
     build_file_prompt,
     create_project_zip,
+    handle_pdf_command,
     maybe_local_title_reply,
     parse_diff_command,
     parse_file_command,
     parse_last_command,
+    parse_pdf_command,
     parse_review_command,
 )
 from wrapper.config import parse_bots_config
@@ -445,7 +447,7 @@ def test_parse_bots_config_and_multi_bot_models():
     assert target == "@bot2"
 
 
-def test_extract_pdf_text_and_format_bot_messages(tmp_path: Path):
+def test_extract_pdf_text_and_format_bot_messages(tmp_path: Path, monkeypatch):
     pdf_path = tmp_path / "report.pdf"
     _write_minimal_pdf(pdf_path, "Hello PDF Report")
 
@@ -457,13 +459,58 @@ def test_extract_pdf_text_and_format_bot_messages(tmp_path: Path):
         async def download_media(self, message, file=None):
             return str(pdf_path)
 
+    ack_msg = SimpleNamespace(
+        id=41,
+        out=False,
+        text="تمام، رجعت شغال عليه. هرجعلك بالمراجعة لما تخلص.",
+        media=None,
+        file=None,
+        document=None,
+    )
     msg = SimpleNamespace(
         id=42, out=False, text="Review complete.", media=object(), file=object(), document=object()
     )
-    formatted = asyncio.run(format_bot_messages(FakeDownloadClient(), [msg]))
-    assert "Review complete." in formatted
-    assert "### 📎 PDF: `report.pdf`" in formatted
-    assert "Hello PDF Report" in formatted
+
+    # Default: clean clickable PDF link card (no raw dump) + transient ack filtered
+    monkeypatch.delenv("AUTO_EXTRACT_PDF", raising=False)
+    card = asyncio.run(format_bot_messages(FakeDownloadClient(), [ack_msg, msg]))
+    assert "رجعت شغال" not in card
+    assert "Review complete." in card
+    assert "📎 **PDF Attachment (1 page):** [report.pdf](file://" in card
+    assert "Hello PDF Report" not in card
+
+    # Opt-in: AUTO_EXTRACT_PDF=true inlines full PDF text
+    monkeypatch.setenv("AUTO_EXTRACT_PDF", "true")
+    inlined = asyncio.run(format_bot_messages(FakeDownloadClient(), [msg]))
+    assert "Review complete." in inlined
+    assert "### 📎 PDF: `report.pdf`" in inlined
+    assert "Hello PDF Report" in inlined
+
+
+def test_pdf_command_and_page_ranges(tmp_path: Path):
+    assert parse_pdf_command("!pdf") == (True, "")
+    assert parse_pdf_command("!pdf 1-3") == (True, "1-3")
+    assert parse_pdf_command("/pdf 2") == (True, "2")
+    assert parse_pdf_command("pdf 2") == (False, "")
+
+    assert "No downloaded PDF" in handle_pdf_command(tmp_path, "")
+
+    pdf_path = tmp_path / "latest_review.pdf"
+    _write_minimal_pdf(pdf_path, "Page One Summary")
+
+    out = handle_pdf_command(tmp_path, "")
+    assert "latest_review.pdf" in out
+    assert "Page One Summary" in out
+
+    out_p1 = handle_pdf_command(tmp_path, "1")
+    assert "Showing pages **1–1**" in out_p1
+    assert "Page One Summary" in out_p1
+
+    out_range = handle_pdf_command(tmp_path, "1-1")
+    assert "Page One Summary" in out_range
+
+    out_bad = handle_pdf_command(tmp_path, "abc")
+    assert "Usage:" in out_bad
 
 
 def test_fix_visual_rtl_line_preserves_arabic_and_ltr():

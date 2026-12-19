@@ -17,6 +17,7 @@ from wrapper.config import (
     SKIP_BINARY_SUFFIXES,
     is_sensitive_file,
 )
+from wrapper.formatting import extract_pdf_text, get_pdf_page_count
 
 
 def maybe_local_title_reply(prompt: str) -> str | None:
@@ -67,6 +68,61 @@ def parse_diff_command(prompt: str) -> tuple[bool, str]:
     if not match:
         return (False, "")
     return (True, (match.group(1) or "").strip())
+
+
+def parse_pdf_command(prompt: str) -> tuple[bool, str]:
+    """Detect /pdf or !pdf commands with optional page number or range."""
+    match = re.match(r"^[/!]pdf(?:\s+(.*))?$", prompt.strip(), re.IGNORECASE)
+    if not match:
+        return (False, "")
+    return (True, (match.group(1) or "").strip())
+
+
+def handle_pdf_command(downloads_dir: Path, raw_args: str) -> str:
+    """Read requested pages from the most recently downloaded PDF locally."""
+    if not downloads_dir.exists():
+        return "No downloaded PDF files found in `downloads/`."
+
+    pdfs = sorted(
+        (p for p in downloads_dir.glob("*.pdf") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not pdfs:
+        return "No downloaded PDF files found in `downloads/`."
+
+    latest = pdfs[0]
+    total_pages = get_pdf_page_count(latest)
+    arg = raw_args.strip()
+    start_page = 1
+    end_page: int | None = min(5, total_pages) if total_pages > 0 else 5
+
+    if arg:
+        range_match = re.match(r"^(\d+)(?:\s*-\s*(\d+))?$", arg)
+        if not range_match:
+            return "Usage: `!pdf` or `!pdf <page>` or `!pdf <start>-<end>` (e.g. `!pdf 1-3`)."
+        start_page = max(1, int(range_match.group(1)))
+        end_page = int(range_match.group(2)) if range_match.group(2) else start_page
+        if end_page < start_page:
+            start_page, end_page = end_page, start_page
+
+    extracted = extract_pdf_text(latest, start_page=start_page, end_page=end_page)
+    if not extracted:
+        return f"Could not extract text for pages {start_page}-{end_page} from `{latest.name}`."
+
+    file_uri = latest.resolve().as_uri()
+    page_info = f" (total {total_pages} pages)" if total_pages > 0 else ""
+    footer = ""
+    if total_pages > 0 and end_page is not None and end_page < total_pages:
+        next_start = end_page + 1
+        next_end = min(total_pages, end_page + 5)
+        footer = f"\n\n---\n> More pages available — run `!pdf {next_start}-{next_end}` to continue reading."
+
+    return (
+        f"### 📎 PDF: [{latest.name}]({file_uri}){page_info}\n"
+        f"> Showing pages **{start_page}–{min(end_page, total_pages) if total_pages else end_page}**\n\n"
+        f"{extracted}{footer}"
+    )
 
 
 def create_project_zip(project_path: Path) -> tuple[io.BytesIO, int, list[str]]:
@@ -202,7 +258,8 @@ def build_file_prompt(project_path: Path, raw_args: str) -> tuple[str | None, st
     prompt_to_send = (
         f"[OpenCode File Review]\nProject: {resolved_root.name}\n\n"
         + "\n\n".join(file_sections)
-        + f"\n\n[User Request]\n{question}"
+        + f"\n\n[User Request]\n{question}\n"
+        "Format your reply using clean Markdown (headings, bullet points, and code blocks)."
     )
     return (prompt_to_send, None)
 
@@ -282,5 +339,8 @@ def build_diff_prompt(project_path: Path, notes: str) -> tuple[str | None, str |
         if notes
         else "Please review these Git changes for bugs, security issues, edge cases, and code quality before committing."
     )
-    sections.append(f"[User Request]\n{request_text}")
+    sections.append(
+        f"[User Request]\n{request_text}\n"
+        "Format your reply using clean Markdown (headings, bullet points, and code blocks)."
+    )
     return ("\n\n".join(sections), None)

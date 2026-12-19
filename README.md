@@ -29,7 +29,7 @@ OpenCode  ──(HTTP / OpenAI v1 API)──▶  FastAPI (server.py)  ──(Tel
   - `!review [notes]` — zips the active OpenCode workspace in memory (excluding secrets and heavy folders) and uploads it for a full file-by-file review.
   - `!last` — pulls the most recent bot reply and downloads any attachments into `downloads/` without re-running the prompt.
 - **Attachment, PDF & Long-Prompt Handling:**
-  - Automatically downloads bot attachments to `downloads/`, extracts text from **PDF reports** (`pypdf`) directly into OpenCode, and inlines text/code files.
+  - Automatically downloads bot attachments to `downloads/` (deduplicating repeated downloads) and returns clean Markdown link cards for PDFs, with on-demand text extraction via `!pdf [pages]` (or automatic inlining via `AUTO_EXTRACT_PDF=true`).
   - Uploads outgoing prompts longer than 4,000 characters as `prompt.txt` (with chunked-text fallback).
 - **Local Title-Prompt Interception:**
   - Handles OpenCode's background conversation-title requests locally without spamming your Telegram chat.
@@ -156,6 +156,7 @@ Then start OpenCode, run `/models`, and select **Instinct** under **Instinct Tel
 | `!diff [notes]` | Sends current staged & unstaged `git diff` (excluding `.env`, keys, and sessions) for fast pre-commit review. |
 | `!review [notes]` | Zips the active OpenCode project (excluding secrets/dependencies) and sends it to the bot for a full review (10-minute wait timeout). |
 | `!last` | Pulls the most recent bot reply and downloads any attachments into `downloads/` without re-sending the prompt. |
+| `!pdf [pages]` | Reads text locally from the latest downloaded PDF (e.g. `!pdf` or `!pdf 1-3`) with clean Arabic RTL formatting. |
 
 *(Both `!` and `/` prefixes are supported, though the `!` prefix is recommended so OpenCode does not intercept them as internal slash commands.)*
 
