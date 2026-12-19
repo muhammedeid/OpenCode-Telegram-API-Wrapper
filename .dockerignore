@@ -1,8 +1,15 @@
 .venv/
 .env
+.env.*
+!.env.example
 *.session
 *.session-journal
 downloads/
 __pycache__/
 *.pyc
 start.bat
+tests/
+.github/
+requirements-dev.txt
+LICENSE
+README.md

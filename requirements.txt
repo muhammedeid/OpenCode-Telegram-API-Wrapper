@@ -3,3 +3,4 @@ uvicorn
 telethon
 pydantic
 python-dotenv
+pypdf

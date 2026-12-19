@@ -11,25 +11,51 @@ OpenCode  ──(HTTP / OpenAI v1 API)──▶  FastAPI (server.py)  ──(Tel
 ## Key Features
 
 - **OpenAI-Compatible Endpoints:**
-  - `GET /v1/models` — exposes the `instinct` model.
+  - `GET /v1/models` — exposes all configured Telegram bots (`instinct` by default, or multiple via `BOTS`).
   - `POST /v1/chat/completions` — supports both `stream: true` (Server-Sent Events) and `stream: false`.
   - `GET /health` — unauthenticated healthcheck endpoint.
-- **True Live Streaming & Keep-Alive Heartbeats:**
-  - Streams incremental bot edits/replies in real time while suppressing temporary progress indicators (e.g., `"Thinking..."`, `"جاري..."`).
-  - Sends `: keepalive` SSE comments every 10 seconds during long-running tasks so OpenCode never drops the connection prematurely.
+- **Multi-Bot Routing:**
+  - Configure multiple Telegram bots in `.env` (`BOTS=instinct:@instinct_telegram_bot,helper:@AnotherBot`) and switch between them directly in OpenCode's `/models` menu.
+- **Event-Driven, Typing-Aware Streaming:**
+  - Uses Telethon `NewMessage`, `MessageEdited`, and `UserUpdate` (typing/uploading) events for near-zero-latency streaming with a safety polling fallback.
+  - Suppresses temporary progress indicators (e.g., `"Thinking..."`, `"جاري..."`) and emits `: keepalive` SSE comments every 10 seconds during long tasks.
+- **Resilience (`FloodWaitError` & Auto-Reconnect):**
+  - Automatically reconnects if the Telegram socket drops and waits/retries once on `FloodWaitError`.
 - **Automatic Project Context Injection:**
-  - On the first message of a new chat, extracts the active workspace directory from OpenCode's system prompt and sends a concise file tree plus `README.md` and manifest (`package.json`, `pyproject.toml`, `requirements.txt`) snippets to the bot.
-- **One-Command Project Code Review (`!review`):**
-  - Zips the active OpenCode workspace in memory (automatically excluding secrets and heavy folders like `.env`, `*.session`, `*.key`, `.git`, `node_modules`, `.venv`) and uploads it to the bot for a full file-by-file review.
-- **Pull Latest Bot Reply (`!last`):**
-  - Fetches the latest bot turn (including multi-message replies and generated PDF/code attachments) into OpenCode without re-running the prompt.
-- **Attachment & Long-Prompt Handling:**
-  - Automatically downloads bot attachments to `downloads/` and inlines text/code files directly in the OpenCode response.
-  - Uploads outgoing prompts longer than 4,000 characters as `prompt.txt` (with chunked-text fallback) to avoid Telegram's `MessageTooLongError`.
+  - On the first message of a new chat, extracts the active workspace directory from OpenCode's system prompt and sends a concise file tree plus `README.md` and manifest snippets to the bot.
+- **Targeted & Full Code Review Commands:**
+  - `!file <path1> [path2 ...] [question]` — sends up to 5 specific workspace files (with path-traversal and secret checks) for instant review.
+  - `!diff [notes]` — sends current staged & unstaged `git diff` (excluding sensitive files) for fast pre-commit review.
+  - `!review [notes]` — zips the active OpenCode workspace in memory (excluding secrets and heavy folders) and uploads it for a full file-by-file review.
+  - `!last` — pulls the most recent bot reply and downloads any attachments into `downloads/` without re-running the prompt.
+- **Attachment, PDF & Long-Prompt Handling:**
+  - Automatically downloads bot attachments to `downloads/`, extracts text from **PDF reports** (`pypdf`) directly into OpenCode, and inlines text/code files.
+  - Uploads outgoing prompts longer than 4,000 characters as `prompt.txt` (with chunked-text fallback).
 - **Local Title-Prompt Interception:**
   - Handles OpenCode's background conversation-title requests locally without spamming your Telegram chat.
-- **Cloud-Ready Security:**
-  - Optional `WRAPPER_API_KEY` Bearer authentication and portable `TELEGRAM_SESSION_STRING` (`StringSession`) with a `Dockerfile` included.
+- **Modular Architecture & CI:**
+  - Cleanly organized under `wrapper/` with automated `pytest` tests and GitHub Actions CI.
+
+---
+
+## Project Structure
+
+```text
+.
+├── server.py               # FastAPI entrypoint & backwards-compatible exports
+├── export_session.py       # Export local .session into TELEGRAM_SESSION_STRING
+├── start.bat               # One-click Windows launcher
+├── Dockerfile              # Cloud/container deployment image
+├── wrapper/
+│   ├── config.py           # Constants, .env loader, sensitive-file filter
+│   ├── models.py           # Pydantic OpenAI-compatible request schemas
+│   ├── context.py          # Prompt & OpenCode workspace context extraction
+│   ├── formatting.py       # Delta computation, media download, SSE formatting
+│   ├── commands.py         # !review, !file, !diff, !last & title interception
+│   └── telegram_bridge.py  # Event-driven typing-aware Telethon bridge & retries
+└── tests/
+    └── test_wrapper.py     # Unit & API tests (pytest)
+```
 
 ---
 
@@ -69,6 +95,9 @@ Copy-Item .env.example .env
 TELEGRAM_API_ID=12345678
 TELEGRAM_API_HASH=your_api_hash_here
 BOT_USERNAME=@instinct_telegram_bot
+
+# Optional: route multiple OpenCode model IDs to different Telegram bots
+# BOTS=instinct:@instinct_telegram_bot,helper:@AnotherBot
 ```
 
 ### 3. First-Time Telegram Login
@@ -82,7 +111,7 @@ uvicorn server:app --host 127.0.0.1 --port 8000
 
 When prompted for your phone number, **use full international format** (e.g., `+201000000000`), then enter your Telegram OTP (and 2FA password if enabled).
 
-On subsequent runs on Windows, you can simply double-click **`start.bat`**.
+On subsequent runs on Windows, simply double-click **`start.bat`**.
 
 ---
 
@@ -111,6 +140,8 @@ Merge the following provider configuration into `~/.config/opencode/opencode.jso
 }
 ```
 
+*(If you set `BOTS=instinct:@instinct_telegram_bot,helper:@AnotherBot`, add `"helper": { "name": "Helper Bot" }` under `"models"` to switch between them in OpenCode.)*
+
 Then start OpenCode, run `/models`, and select **Instinct** under **Instinct Telegram Bot**.
 
 > **Tip (Windows Arabic rendering):** Classic PowerShell may render RTL/Arabic text out of order. Run OpenCode inside **Windows Terminal** or open its browser UI via `opencode pair`.
@@ -121,11 +152,21 @@ Then start OpenCode, run `/models`, and select **Instinct** under **Instinct Tel
 
 | Command | Description |
 | :--- | :--- |
-| `!review` | Zips the active OpenCode project (excluding secrets/dependencies) and sends it to the bot for a full review (10-minute wait timeout). |
-| `!review <notes>` | Same as `!review`, with custom focus instructions (e.g., `!review focus on backend security`). |
+| `!file <path1> [path2 ...] [question]` | Sends up to 5 workspace files (max 100KB each; blocks secrets and path traversal) for quick targeted feedback. |
+| `!diff [notes]` | Sends current staged & unstaged `git diff` (excluding `.env`, keys, and sessions) for fast pre-commit review. |
+| `!review [notes]` | Zips the active OpenCode project (excluding secrets/dependencies) and sends it to the bot for a full review (10-minute wait timeout). |
 | `!last` | Pulls the most recent bot reply and downloads any attachments into `downloads/` without re-sending the prompt. |
 
-*(Both `!` and `/` prefixes are supported, though `!review` and `!last` are recommended so OpenCode does not intercept them as internal slash commands.)*
+*(Both `!` and `/` prefixes are supported, though the `!` prefix is recommended so OpenCode does not intercept them as internal slash commands.)*
+
+---
+
+## Running Tests
+
+```powershell
+pip install -r requirements-dev.txt
+pytest -v
+```
 
 ---
 
@@ -140,7 +181,7 @@ Then start OpenCode, run `/models`, and select **Instinct** under **Instinct Tel
    - `TELEGRAM_API_HASH`
    - `BOT_USERNAME`
    - `TELEGRAM_SESSION_STRING` (output from `export_session.py`)
-   - `WRAPPER_API_KEY` (**strongly recommended** — a strong random secret; update `apiKey` in `opencode.json` to match)
+   - `WRAPPER_API_KEY` (**strongly recommended** — update `apiKey` in `opencode.json` to match)
 3. **Build and run the container:**
    ```bash
    docker build -t opencode-tg-wrapper .
@@ -153,4 +194,10 @@ Then start OpenCode, run `/models`, and select **Instinct** under **Instinct Tel
 
 - **Never commit** `.env`, `*.session`, `*.session-journal`, or `downloads/` (all excluded in `.gitignore` and `.dockerignore`).
 - **Always set `WRAPPER_API_KEY`** before exposing this service beyond `127.0.0.1`, because anyone who can call the API can send messages from your Telegram account.
-- **`!review` Safety Filter:** Automatically skips `.env`, `.env.*` (except `.env.example`/`.env.sample`/`.env.template`), `*.session`, `*.pem`, `*.key`, `credentials.json`, `secrets.json`, `*.sqlite`, `*.db`, `.git/`, `node_modules/`, and `.venv/`.
+- **Safety Filters:** `!file`, `!diff`, and `!review` automatically block/exclude `.env`, `.env.*` (except `.env.example`/`.env.sample`/`.env.template`), `*.session`, `*.pem`, `*.key`, `credentials.json`, `secrets.json`, `*.sqlite`, `*.db`, `.git/`, `node_modules/`, and `.venv/`.
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
