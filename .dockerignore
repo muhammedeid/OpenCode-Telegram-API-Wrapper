@@ -13,3 +13,4 @@ tests/
 requirements-dev.txt
 LICENSE
 README.md
+pyproject.toml
